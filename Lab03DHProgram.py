@@ -36,56 +36,52 @@ G = 2
 
 # --- PART A: STATEFUL PRNG ---
 
-# Implement logic for PRNG function here
 class SecurePRNG:
 
     def __init__(self, seed_int):
-        # TODO: Initalize the SecurePRNG with the shared secret (seed_int) calculated from Diffie-Hellman key exchange.
-        
+        seed_bytes = seed_int.to_bytes((seed_int.bit_length() + 7) // 8, byteorder='big')
+        self.state = hashlib.sha256(seed_bytes).digest()
+
     def generate(self, n_bytes):
-        # TODO: Generates n bytes while ensuring Rollback Resistance. 
         output = b""
         while len(output) < n_bytes:
-            # 1. Produce keystream block from current state
-
-            # 2. Update state immediately after with a hash function (One-way progression)
-            
+            block = hashlib.sha256(self.state).digest()
+            output += block
+            self.state = hashlib.sha256(block).digest()
         return output[:n_bytes]
 
 
 
 def xor_crypt(data, prng):
-    # TODO: Implement Simple XOR stream cipher logic.
+    keystream = prng.generate(len(data))
+    return bytes(a ^ b for a, b in zip(data, keystream))
 
 
 
 # --- PART B: COMMUNICATION PROTOCOL ---
 
 class Entity:
-    # TODO: Calculate public and private keys with global P and G.
 
     def __init__(self, name):
         self.name = name
-        self.private_key =  
-        self.public_key =  
+        self.private_key = secrets.randbelow(P - 2) + 2
+        self.public_key = pow(G, self.private_key, P)
         self.session_prng = None
 
     def get_public_hex(self):
         return hex(self.public_key)
-    
-    # TODO: calculate and initialize shared secret with SecurePRNG
+
     def establish_session(self, partner_pub_hex):
-        partner_pub = 
-        shared_secret = 
+        partner_pub = int(partner_pub_hex, 16)
+        shared_secret = pow(partner_pub, self.private_key, P)
         self.session_prng = SecurePRNG(shared_secret)
 
 
 
 # --- DO NOT MODIFY THIS CLASS --- #
-# This class simulates the network and allows for an interceptor 'hook' (Mallory) to manipulate messages in transit.
 class Network:
     def __init__(self):
-        self.mallory = None  # The interceptor 'hook'
+        self.mallory = None
 
     def send(self, sender, recipient, payload):
         print(f"[NET] {sender} -> {recipient}: {str(payload)[:60]}...")
@@ -97,55 +93,47 @@ class Network:
 
 # --- PART C: THE MALLORY MITM PROXY ---
 
-# Implement logic for Mallory
 class Mallory:
     def __init__(self):
-        self.private_key =
-        self.public_hex =
-        
-        # Mallory maintains TWO sessions
+        self.private_key = secrets.randbelow(P - 2) + 2
+        self.public_hex = hex(pow(G, self.private_key, P))
         self.alice_prng = None
         self.bob_prng = None
 
     def intercept(self, sender, recipient, payload):
-        # 1. Implement Logic for Key Exchange Interception
         if isinstance(payload, str) and payload.startswith("0x"):
             remote_pub = int(payload, 16)
             my_shared_secret = pow(remote_pub, self.private_key, P)
 
-            # TODO: If the sender is alice, generate a session PRNG with Alice. 
-            # If the sender is Bob, generate a session PRNG with Bob.
-    
-            return self.public_hex # Return Mallory's key instead to generate session PRNGs with Alice and Bob
-        
-        # 2. Implement Logic for Message Interception/Modification
+            if sender == "Alice":
+                self.alice_prng = SecurePRNG(my_shared_secret)
+                print(f"[MALLORY] Intercepted Alice's key. Established session with Alice.")
+            else:
+                self.bob_prng = SecurePRNG(my_shared_secret)
+                print(f"[MALLORY] Intercepted Bob's key. Established session with Bob.")
+
+            return self.public_hex
+
         if isinstance(payload, bytes):
             print(f"[MALLORY] Intercepting Encrypted Message from {sender}...")
-
-            # TODO: Decrypt the message using the appropriate session PRNG (Hint: Alice is the sender)
-            # Print the plaintext message to the console for Mallory's spying purposes.
-
-            # Modify the plaintext message in some way
-
-            # Then use the PRNG shared with bob to re-encrypt and return the message for Bob
+            plaintext = xor_crypt(payload, self.alice_prng)
+            print(f"[MALLORY] Decrypted plaintext: {plaintext.decode()}")
+            modified = plaintext.decode().replace("9pm", "3am").encode()
+            print(f"[MALLORY] Modified plaintext: {modified.decode()}")
+            return xor_crypt(modified, self.bob_prng)
 
         return payload
 
 
 
 # --- DO NOT MODIFY THIS FUNCTION --- #
-# --- MAIN EXECUTION SIMULATION ---
 def main():
-    # ==========================================
-    # SCENARIO A: BENIGN (SECURE) COMMUNICATION
-    # ==========================================
     print_header("SCENARIO A: BENIGN (SECURE) COMMUNICATION")
-    
+
     alice = Entity("Alice")
     bob = Entity("Bob")
     net = Network()
-    
-    # Display Group Parameters
+
     print_step("Step 0: Global Group Parameters")
     print_info("G (Generator)", G)
     print_info("P (Prime)", P)
@@ -153,59 +141,51 @@ def main():
     print_step("Step 1: Public Key Exchange")
     print_info("Alice Private (a)", alice.private_key)
     print_info("Bob Private (b)", bob.private_key)
-    
-    # Alice -> Bob
+
     alice_pub = alice.get_public_hex()
     print_info("Alice Public (A = G^a mod P)", alice_pub)
     key_for_bob = net.send("Alice", "Bob", alice_pub)
-    
-    # Bob -> Alice
+
     bob_pub = bob.get_public_hex()
     print_info("Bob Public (B = G^b mod P)", bob_pub)
     key_for_alice = net.send("Bob", "Alice", bob_pub)
-    
+
     print_step("Step 2: Establishing Sessions")
     alice.establish_session(key_for_alice)
     bob.establish_session(key_for_bob)
     print("   [Status]: Shared Secret computed: S = B^a mod P = A^b mod P")
-    
+
     print_step("Step 3: Secure Message Transmission")
-    message = b"<INPUT YOUR MESSAGE HERE>" # Put in your test message here
+    message = b"We are meeting at 9pm tonight."
     encrypted_msg = xor_crypt(message, alice.session_prng)
     delivered_data = net.send("Alice", "Bob", encrypted_msg)
     final_message = xor_crypt(delivered_data, bob.session_prng)
-    
+
     print_info("Bob decrypted", final_message.decode())
 
-    # ==========================================
-    # SCENARIO B: MALICIOUS (MITM) ATTACK
-    # ==========================================
     print_header("SCENARIO B: MALICIOUS (MITM) ATTACK")
-    
+
     alice = Entity("Alice")
     bob = Entity("Bob")
     mallory = Mallory()
     net = Network()
     net.mallory = mallory
-    
+
     print_step("Step 1: Mallory's Parameters")
     print_info("Mallory Private (m)", mallory.private_key)
     print_info("Mallory Public (M)", mallory.public_hex)
 
     print_step("Step 2: Compromised Key Exchange")
-    # Alice sends A -> Mallory Intercepts -> Returns M to Alice
-    # Bob sends B -> Mallory Intercepts -> Returns M to Bob
     print("Alice sending key to Bob...")
     key_for_bob = net.send("Alice", "Bob", alice.get_public_hex())
-    
+
     print("Bob sending key to Alice...")
     key_for_alice = net.send("Bob", "Alice", bob.get_public_hex())
-    
+
     print_step("Step 3: Poisoned Shared Secrets")
     alice.establish_session(key_for_alice)
     bob.establish_session(key_for_bob)
-    
-    # Note: Alice's session uses S1 = M^a, Bob's uses S2 = M^b. Mallory knows both.
+
     print("   [Alice Session]: S_am = (Mallory_Pub)^a mod P")
     print("   [Bob Session]:   S_bm = (Mallory_Pub)^b mod P")
 
@@ -213,10 +193,10 @@ def main():
     message = b"Meet me at 9pm."
     encrypted_msg = xor_crypt(message, alice.session_prng)
     delivered_data = net.send("Alice", "Bob", encrypted_msg)
-    
+
     final_message = xor_crypt(delivered_data, bob.session_prng)
     print_info("Bob received", final_message.decode())
-    
+
     if b"3am" in final_message:
         print("\n[DANGER] MITM SUCCESS: Mallory used her private key (m) to decrypt and re-encrypt.")
 
